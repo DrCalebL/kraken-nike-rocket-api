@@ -39,7 +39,8 @@ TESTS = ('tests/test_bracket_guard.py', 'tests/test_follower_common.py', 'tests/
          'tests/test_endpoint_static.py', 'tests/test_post_entry_recovery.py', 'tests/test_chaos_tool.py',
          'tests/test_admin_static.py', 'tests/test_dashboard_key.py', 'tests/test_gate_isolation.py', 'tests/test_close_common.py',
          'tests/test_master_close.py', 'tests/test_hold_guard.py', 'tests/test_strategy_slots.py',
-         'tests/test_hold_entry.py', 'tests/test_hold_rows.py')
+         'tests/test_hold_entry.py', 'tests/test_hold_rows.py', 'tests/test_account_access.py',
+         'tests/test_payment_webhook.py', 'tests/test_key_not_in_urls.py')
 # QC security-6: never handed to the pytest child (tests/conftest.py also removes them and blocks the network)
 SCRUB_ENV = ('DATABASE_URL', 'RESEND_API_KEY', 'MASTER_API_KEY', 'ADMIN_PASSWORD', 'CREDENTIALS_ENCRYPTION_KEY',
              'FOLLOWER_API_URL', 'COINBASE_WEBHOOK_SECRET', 'COINBASE_COMMERCE_API_KEY',

@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <script src="/static/key_intake.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Nike Rocket - Setup Your Trading Agent</title>
     <style>
@@ -459,6 +460,9 @@
             element.classList.toggle('open');
         }
         
+        // gets the key after the # when this browser stores nothing
+        let dashboardUrl = '/dashboard';
+
         function showAlert(message, type) {
             const alert = document.getElementById('alert');
             alert.innerHTML = message;
@@ -470,9 +474,15 @@
             
             if (type === 'success') {
                 setTimeout(() => {
-                    window.location.href = `/dashboard?key=${document.getElementById('api-key').value}`;
+                    window.location.href = dashboardUrl;
                 }, 5000);
             }
+        }
+        
+        function warningBox(warning) {
+            // shown instead of the automatic redirect, so it can be read
+            return '⚠️ <strong>' + warning + '</strong><br><br>' +
+                '<a href="' + dashboardUrl + '">Go to your dashboard</a>';
         }
         
         async function setupAgent() {
@@ -500,6 +510,33 @@
             const btn = document.querySelector('.btn');
             btn.disabled = true;
             btn.textContent = '⏳ Setting up your agent...';
+            const stop = (message) => {
+                if (message) showAlert(message, 'error');
+                btn.disabled = false;
+                btn.textContent = '🚀 Start My Trading Agent';
+            };
+            
+            // Whose account is this? Nothing secret is sent until the customer has said it is theirs.
+            let email;
+            try {
+                const check = await fetch('/api/users/verify', { headers: { 'X-API-Key': apiKey } });
+                if (check.status === 401 || check.status === 404) {
+                    stop('This Nike Rocket key was not found. Check it and try again.');
+                    return;
+                }
+                email = check.ok ? (await check.json()).email : '';
+            } catch (error) {
+                email = '';
+            }
+            if (!email) {
+                stop('Could not check your account. Nothing was sent. Please try again.');
+                return;
+            }
+            if (!window.confirm('This Kraken account will be connected to the Nike Rocket account ' + email + '. Is this your account?')) {
+                stop('Nothing was sent. If this is not your account, enter your own Nike Rocket key. ' +
+                    'If you saw no question, open this page in Safari or Chrome.');
+                return;
+            }
             
             try {
                 const response = await fetch('/api/setup-agent', {
@@ -517,6 +554,15 @@
                 const data = await response.json();
                 
                 if (response.ok && data.status === 'success') {
+                    try {
+                        localStorage.setItem('apiKey', apiKey);
+                    } catch (e) {
+                        dashboardUrl = '/dashboard#key=' + encodeURIComponent(apiKey);
+                    }
+                    if (data.warning) {
+                        showAlert(warningBox(data.warning), 'info');
+                        return;
+                    }
                     showAlert(
                         '✅ <strong>Agent configured successfully!</strong><br><br>' +
                         '⏳ Your trading agent will be ready in <strong>5 minutes</strong>.<br><br>' +
@@ -537,11 +583,10 @@
             }
         }
         
-        // Auto-fill API key from URL parameter
-        const urlParams = new URLSearchParams(window.location.search);
-        const apiKeyParam = urlParams.get('key');
-        if (apiKeyParam) {
-            document.getElementById('api-key').value = apiKeyParam;
+        // Auto-fill API key from a key link or this browser
+        const savedKey = window.nrKey ? window.nrKey() : '';
+        if (savedKey) {
+            document.getElementById('api-key').value = savedKey;
         }
     </script>
 </body>
