@@ -16,3 +16,12 @@ Spec sections 3.1-3.5 (3.5 in its Kraken part 1 form), 3.8, 3.9, 4, 5. Not pushe
 Before a deploy (owner, names and counts only): Railway has `COINBASE_WEBHOOK_SECRET`, `COINBASE_COMMERCE_API_KEY`,
 `ADMIN_PASSWORD`; `billing_invoices` / `billing_cycles` have the columns the billing SQL uses and no CHECK that forbids
 `'waived'`; accounts with access off and an empty or unknown reason (Setup no longer lifts those).
+
+## Review fixes (part 2); where this differs from spec 3.5 / 3.6
+- Other accounts are asked only about a Kraken account that is new to the user: if the key shows any fill or order id
+  already recorded for them (and there is no open row), neither the second-account check nor the overdue rule runs.
+- No key change while an entry is in flight (409, try again); entries read the stored keys under the in-flight token.
+  Unreadable keys: no entry, the delivery stays unacknowledged and is retried inside its 15 minutes.
+- Overdue text: "... Renewing the key for the same account works while it still shows trades we recorded. ..."
+- Kraken key permissions are not checked: ccxt's `krakenfutures` lists no call that reads them.
+

@@ -102,10 +102,11 @@ MSG_ACCOUNT_SUSPENDED = "This Kraken account is linked to a suspended account. P
 MSG_OPEN_TRADE = ("You have an open trade. Wait until it closes before changing Kraken accounts. If this key is for the "
                   "same account, contact support.")
 MSG_PAY_BEFORE_ACCOUNT = ("Please pay your open invoice before changing Kraken accounts. Renewing the key for the same "
-                          "account still works. If you cannot pay it, contact support.")
+                          "account works while it still shows trades we recorded. If you cannot pay it, contact support.")
 MSG_BAD_KEY = ("Kraken did not accept this key. Check the key and secret, and that it is a Futures key that can read and "
                "trade.")
 MSG_UNREADABLE = "Could not check your key with Kraken. Nothing was changed. Please try again in a minute."
+MSG_ENTRY_IN_FLIGHT = "A trade is being placed on your account right now. Please try again in a minute."
 MSG_NOT_SAVED = "Could not save your settings. Nothing was changed. Please try again."
 
 
@@ -1090,13 +1091,18 @@ async def setup_agent(
             # Same account only if it shows an order of one of THOSE rows: then only the key changes
             if not ids & set().union(*rows.values()):
                 raise HTTPException(status_code=409, detail=MSG_OPEN_TRADE)
-        else:
+        elif not ids & _recorded_ids(db, user.id):     # an account this user already belongs to is not asked about
             is_blocked, block_reason = check_kraken_account_abuse(ids, user.id, db)
             if is_blocked:
                 raise HTTPException(status_code=403, detail=block_reason)
             # An overdue bill stays with its account. Nothing recorded seen = cannot tell = refused while overdue
-            if not user.check_payment_status() and not ids & _recorded_ids(db, user.id):
+            if not user.check_payment_status():
                 raise HTTPException(status_code=403, detail=MSG_PAY_BEFORE_ACCOUNT)
+
+        # An entry in flight has no row yet and uses the old key. No await from here to the commit, and the loop reads
+        # the keys again once it holds its token: an entry either blocks this or uses the new key
+        if follower_guard.is_inflight(user.id):
+            raise HTTPException(status_code=409, detail=MSG_ENTRY_IN_FLIGHT)
 
         # A trade that appeared since the look above was not checked
         if set(_active_rows(db, user.id)) - set(rows):

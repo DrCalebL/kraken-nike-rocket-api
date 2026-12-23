@@ -128,6 +128,8 @@ class FollowerDB:
         self.deliveries = {}            # signal_deliveries.id -> user_id (acknowledge_signal)
         self.errors = []                # (error_type, message, context json)
         self.trades = []
+        pool.on('SELECT kraken_api_key_encrypted, kraken_api_secret_encrypted FROM follower_users WHERE id = $1',
+                lambda m, s, a: next((dict(u) for u in self.users if u['id'] == a[0]), None))
         self.acked_deliveries = set()    # delivery ids moved to acknowledged by the atomic RETURNING update
         self.now = now or utcnow_naive
         self.signal_db_id = 77

@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import follower_endpoints as fe
+import follower_guard
 import follower_models as fm
 
 UNPAID = 'Unpaid invoice - agent paused'
@@ -302,8 +303,8 @@ def test_the_refusal_log_names_no_other_customer(app, caplog):
 # ================================================================ 3.6 which Kraken account is this?
 OPEN_TRADE = ('You have an open trade. Wait until it closes before changing Kraken accounts. If this key is for the '
               'same account, contact support.')
-PAY_FIRST = ('Please pay your open invoice before changing Kraken accounts. Renewing the key for the same account still '
-             'works. If you cannot pay it, contact support.')
+PAY_FIRST = ('Please pay your open invoice before changing Kraken accounts. Renewing the key for the same account works '
+             'while it still shows trades we recorded. If you cannot pay it, contact support.')
 BAD_KEY = ('Kraken did not accept this key. Check the key and secret, and that it is a Futures key that can read and '
            'trade.')
 UNREADABLE = 'Could not check your key with Kraken. Nothing was changed. Please try again in a minute.'
@@ -548,6 +549,68 @@ def test_a_secret_kraken_could_not_have_issued_raises_binascii_error(monkeypatch
     http(monkeypatch)
     with pytest.raises(binascii.Error):
         fe._read_kraken_account('key-0123456789', 'x' * 21)
+
+
+# ---------------------------------------------------------------- an entry in flight
+BUSY = 'A trade is being placed on your account right now. Please try again in a minute.'
+
+
+@pytest.mark.parametrize('open_trade', [False, True])
+def test_no_key_change_while_a_trade_is_being_placed(app, open_trade):
+    seed_user(app)
+    if open_trade:
+        add_row(app, **ROW_IDS)
+    before = row(app)
+    app.ids = {'e-1'}
+    token = follower_guard.mark(1)
+    try:
+        r = setup(app)
+        assert r.status_code == 409 and r.json()['detail'] == BUSY, r.text
+        unchanged(app, before)
+    finally:
+        follower_guard.clear(1, token)
+    assert setup(app).status_code == 200                  # simply trying again works
+
+
+def test_an_entry_that_starts_during_the_kraken_read_blocks_the_change(app):
+    before = seed_user(app)
+    tokens = []
+    app.during_check = lambda: tokens.append(follower_guard.mark(1))
+    try:
+        r = setup(app)
+    finally:
+        follower_guard.clear(1, tokens[0])
+    assert r.status_code == 409 and r.json()['detail'] == BUSY, r.text
+    unchanged(app, before)
+
+
+def test_another_users_trade_blocks_nobody(app):
+    seed_user(app)
+    token = follower_guard.mark(2)
+    try:
+        assert setup(app).status_code == 200
+    finally:
+        follower_guard.clear(2, token)
+
+
+# ---------------------------------------------------------------- the user's own Kraken account
+@pytest.mark.parametrize('other', [dict(current_cycle_profit=25.0), dict(pending_invoice_id='ch_9'),
+                                   dict(access_granted=False, suspension_reason='Suspended by admin')],
+                         ids=['in profit', 'owes', 'suspended'])
+def test_renewing_your_own_account_does_not_ask_who_else_was_on_it(app, other):
+    add_user(app, uid=2, fill='K-old', **other)           # used this Kraken account once, is elsewhere now
+    seed_user(app, fill='K-own')
+    app.ids = {'K-old', 'K-own'}
+    r = setup(app)
+    assert r.status_code == 200, r.text
+    assert stored(app) == (NEW_KEY, NEW_SECRET)
+
+
+def test_two_users_who_both_belong_to_one_account_can_both_renew(app):
+    add_user(app, uid=2, fill=SHARED, current_cycle_profit=5.0)
+    seed_user(app, fill=SHARED, current_cycle_profit=5.0)
+    app.ids = {SHARED}
+    assert setup(app).status_code == 200 and setup(app, 2).status_code == 200
 
 
 # ================================================================ 3.8 error and log reads
