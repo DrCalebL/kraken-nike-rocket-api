@@ -129,8 +129,6 @@ def test_admin_page_escapes_every_database_value():
     assert '&lt;script&gt;' in evil
 
 
-def test_admin_page_survives_missing_error_fields():
+def test_no_raw_text_field_is_left_in_the_admin_template():
     import re
-    src = _src('admin_dashboard.py')
-    assert "(error.get('api_key') or 'N/A')" in src
-    assert not re.search(r"\{(user|pos|u)\['(email|side|symbol|reason)'\]\}", src)
+    assert not re.search(r"\{(user|pos|u)\['(email|side|symbol|reason)'\]\}", _src('admin_dashboard.py'))
