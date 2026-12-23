@@ -452,6 +452,7 @@ class HostedTradingLoop:
         """
         self.db_pool = db_pool
         self.active_exchanges = {}  # Cache of user exchanges: {api_key: exchange}
+        self._exchange_creds = {}   # {api_key: (kraken key, secret)} each cached client was built with
         self.logger = logging.getLogger('HOSTED_TRADING')
         self.hold_available = None   # None = unchecked; True/False after check_hold_market
         self._hold_checked = 0.0
@@ -606,12 +607,14 @@ class HostedTradingLoop:
         """
         api_key = user['api_key']
         
-        # Return cached if exists
-        if api_key in self.active_exchanges:
-            return self.active_exchanges[api_key]
+        # Return cached if there is nothing to compare it with (put there by hand, or no credentials given)
+        cached = self.active_exchanges.get(api_key)
+        has_creds = bool(user.get('kraken_api_key_encrypted') and user.get('kraken_api_secret_encrypted'))
+        if cached is not None and (api_key not in self._exchange_creds or not has_creds):
+            return cached
         
         # Check if encrypted credentials exist
-        if not user.get('kraken_api_key_encrypted') or not user.get('kraken_api_secret_encrypted'):
+        if not has_creds:
             raise ValueError(f"No encrypted credentials for user {api_key[:15]}...")
         
         # Decrypt credentials
@@ -623,6 +626,12 @@ class HostedTradingLoop:
         # Validate decryption was successful
         if not kraken_key or not kraken_secret:
             raise ValueError(f"Failed to decrypt credentials for user {api_key[:15]}...")
+        
+        # Same key: keep the client (nonce, rate limiter, markets). Compared decrypted: re-saving re-encrypts.
+        if cached is not None and self._exchange_creds.get(api_key) == (kraken_key, kraken_secret):
+            return cached
+        # Renewed key: the old client goes first, so a failed build never leaves it for a new entry
+        self.active_exchanges.pop(api_key, None)
         
         # Create exchange
         exchange = ccxt.krakenfutures({
@@ -636,6 +645,7 @@ class HostedTradingLoop:
         
         # Cache it
         self.active_exchanges[api_key] = exchange
+        self._exchange_creds[api_key] = (kraken_key, kraken_secret)
         
         return exchange
     

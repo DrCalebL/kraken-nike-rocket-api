@@ -31,6 +31,7 @@ import functools
 import json
 import logging
 import os
+import threading
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -241,6 +242,8 @@ class PositionGuardian:
         self.db_pool = db_pool
         self.active_exchanges: Dict[str, ccxt.krakenfutures] = {}
         self._markets_loaded = set()
+        self._exchange_creds = {}              # api_key -> (kraken key, secret) its cached client was built with
+        self._exchange_lock = threading.Lock()
         self._clock = clock
         self._sleep = sleep or asyncio.sleep
         workers = max(1, int(max_concurrency or GUARDIAN_MAX_CONCURRENCY))
@@ -337,28 +340,35 @@ class PositionGuardian:
             logger.warning(f"GUARDIAN_BLIND cleared user={user['id']} after {n} failed reads in a row")
 
     def _get_exchange(self, user_api_key: str, kraken_key: str, kraken_secret: str) -> Optional[ccxt.krakenfutures]:
-        """Get or create cached exchange instance"""
-        if user_api_key in self.active_exchanges:
-            return self.active_exchanges[user_api_key]
-        try:
-            exchange = ccxt.krakenfutures({
-                'apiKey': kraken_key,
-                'secret': kraken_secret,
-                'enableRateLimit': True,
-            })
-            self.active_exchanges[user_api_key] = exchange
-            return exchange
-        except Exception as e:
-            logger.error(f"Failed to create exchange: {e}")
-            return None
+        """Get or create cached exchange instance; a renewed key builds a new one"""
+        creds = (kraken_key, kraken_secret)
+        with self._exchange_lock:
+            cached = self.active_exchanges.get(user_api_key)
+            if cached is not None and self._exchange_creds.get(user_api_key, creds) == creds:
+                return cached
+            # the old client goes first: it may read another account as flat and strip a live trade's legs
+            self.active_exchanges.pop(user_api_key, None)
+            self._markets_loaded.discard(user_api_key)
+            try:
+                exchange = ccxt.krakenfutures({
+                    'apiKey': kraken_key,
+                    'secret': kraken_secret,
+                    'enableRateLimit': True,
+                })
+                self.active_exchanges[user_api_key] = exchange
+                self._exchange_creds[user_api_key] = creds
+                return exchange
+            except Exception as e:
+                logger.error(f"Failed to create exchange: {e}")
+                return None
 
     async def _exchange_for(self, user) -> Optional[ccxt.krakenfutures]:
         """Cached exchange with markets loaded once (on the guardian pool)."""
         api_key = user['api_key']
         exchange = self.active_exchanges.get(api_key)
-        if exchange is None:
-            kraken_key, kraken_secret = _decrypt_credentials(
-                user.get('kraken_api_key_encrypted'), user.get('kraken_api_secret_encrypted'))
+        encrypted = (user.get('kraken_api_key_encrypted'), user.get('kraken_api_secret_encrypted'))
+        if exchange is None or (api_key in self._exchange_creds and all(encrypted)):
+            kraken_key, kraken_secret = _decrypt_credentials(*encrypted)
             if not kraken_key:
                 logger.error(f"❌ GUARDIAN: Cannot decrypt credentials for {api_key[:15]}...")
                 return None
@@ -371,7 +381,8 @@ class PositionGuardian:
             except Exception as e:
                 await self._read_failed(user, '*', 'load_markets', e)
                 return None
-            self._markets_loaded.add(api_key)
+            if self.active_exchanges.get(api_key) is exchange:     # not replaced while loading
+                self._markets_loaded.add(api_key)
         return exchange
 
     @staticmethod

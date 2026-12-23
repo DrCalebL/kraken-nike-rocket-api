@@ -227,6 +227,7 @@ class PositionMonitor:
         self.db_pool = db_pool
         self.logger = logger
         self.active_exchanges: Dict[str, ccxt.krakenfutures] = {}
+        self._exchange_creds = {}  # {api_key: (kraken key, secret)} each cached client was built with
     
     # ==================== Credential & Exchange Management ====================
     
@@ -243,8 +244,12 @@ class PositionMonitor:
     
     def get_exchange(self, user_api_key: str, kraken_key: str, kraken_secret: str) -> Optional[ccxt.krakenfutures]:
         """Get or create exchange instance for user"""
-        if user_api_key in self.active_exchanges:
-            return self.active_exchanges[user_api_key]
+        creds = (kraken_key, kraken_secret)
+        cached = self.active_exchanges.get(user_api_key)
+        if cached is not None and (not all(creds) or self._exchange_creds.get(user_api_key, creds) == creds):
+            return cached
+        # Renewed key: the old client goes first. It may read another account as flat and close the row
+        self.active_exchanges.pop(user_api_key, None)
         
         try:
             exchange = ccxt.krakenfutures({
@@ -253,6 +258,7 @@ class PositionMonitor:
                 'enableRateLimit': True,
             })
             self.active_exchanges[user_api_key] = exchange
+            self._exchange_creds[user_api_key] = creds
             return exchange
         except Exception as e:
             self.logger.error(f"Failed to create exchange: {e}")
