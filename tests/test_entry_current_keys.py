@@ -5,6 +5,7 @@ after the entry and its legs, so a trade on the old account read through the new
 """
 import asyncio
 import re
+import time
 
 import pytest
 
@@ -12,6 +13,7 @@ import follower_guard
 import hosted_trading_loop as htl
 from tests.fakes import fast_sleep, notify_log  # noqa: F401  (pytest fixtures)
 from tests.fakes.fake_krakenfutures import FakeKrakenFutures
+from tests.fakes.fake_pool import FakePool
 from tests.test_bracket_sl_first import _setup
 from tests.test_hold_entry import _env
 
@@ -106,6 +108,7 @@ async def test_no_current_keys_no_entry_and_the_delivery_stays_open(monkeypatch,
     assert await asyncio.wait_for(case.enter(), 2) is False
     assert case.ex.calls() == [] and case.acks() == []
     assert follower_guard.is_inflight(case.user['id']) is False
+    assert case.db.error_types() == ['ENTRY_KEY_READ_FAILED']
     mend()
     assert await case.enter() is True                  # the next cycle
 
@@ -143,3 +146,69 @@ async def test_with_unchanged_keys_the_entry_is_call_for_call_as_before(monkeypa
     assert await now.enter() == first is True
     assert _trace(now) == then
     assert len(now.pool.sql(SQL_KEYS)) == 1 and before.pool.sql(SQL_KEYS) == []
+
+
+@pytest.mark.parametrize('kind', KINDS)
+async def test_the_alarm_row_is_written_without_the_token_and_never_raises(monkeypatch, fast_sleep, notify_log, kind):
+    case = Case(monkeypatch, kind)
+    _broken_read(monkeypatch, case, 'error')
+    held = []
+
+    async def broken_log(pool, api_key, error_type, *a):
+        held.append((error_type, follower_guard.is_inflight(case.user['id'])))
+        raise RuntimeError('error_logs down')
+    monkeypatch.setattr(htl, 'log_error_to_db', broken_log)
+    assert await case.enter() is False
+    assert held == [('ENTRY_KEY_READ_FAILED', False)]
+
+
+# ---------------------------------------------------------------- a full batch
+SCALE = 0.05                    # every duration below is the real one times this
+PASSED_OVER = 25                # one batch
+POOL = 10                       # asyncpg's default size
+
+
+class _SlowPool:
+    """POOL connections; acquire, query and release each take a turn of the event loop."""
+
+    def __init__(self):
+        self.free = asyncio.Semaphore(POOL)
+
+    def acquire(self):
+        pool = self
+
+        class Acquire:
+            async def __aenter__(self):
+                await pool.free.acquire()
+                await asyncio.sleep(0.003)
+                return self
+
+            async def __aexit__(self, *exc):
+                try:
+                    await asyncio.sleep(0.003)
+                finally:
+                    pool.free.release()
+
+            async def fetchrow(self, *a):
+                await asyncio.sleep(0.003)
+                return {'kraken_api_key_encrypted': 'k', 'kraken_api_secret_encrypted': 's'}
+        return Acquire()
+
+
+async def test_a_full_batch_of_blocking_entries_all_enter_in_the_first_pass(monkeypatch):
+    """The exchange client is synchronous: each entry blocks the loop (load_markets about 0.3 s, the rest about 0.3 s)
+    while the other key reads wait. A limit near one call's own would defer the late ones."""
+    monkeypatch.setattr(htl, 'ENTRY_KEY_READ_TIMEOUT_S', htl.ENTRY_KEY_READ_TIMEOUT_S * SCALE)
+    loop = htl.HostedTradingLoop(FakePool())
+    loop.db_pool = _SlowPool()
+
+    async def entry(user, signal):
+        time.sleep(0.3 * SCALE)
+        for _ in range(3):
+            await asyncio.sleep(0)
+            time.sleep(0.1 * SCALE)
+        return True
+    loop._execute_trade_locked = entry
+    users = [{'id': 90000 + i, 'api_key': 'nk_batch_%d' % i} for i in range(PASSED_OVER)]
+    got = await asyncio.gather(*[loop.execute_trade(u, {'symbol': 'ADA/USDT'}) for u in users])
+    assert got == [True] * PASSED_OVER

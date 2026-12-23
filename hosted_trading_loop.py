@@ -239,7 +239,8 @@ SQL_PENDING_HOLDS = """
 """
 # the pair stored now (execute_trade / execute_hold_entry, under the in-flight token)
 SQL_CURRENT_KEYS = "SELECT kraken_api_key_encrypted, kraken_api_secret_encrypted FROM follower_users WHERE id = $1"
-ENTRY_KEY_READ_TIMEOUT_S = 10
+# generous on purpose: the exchange client is synchronous, so the read also waits out the other entries of its batch
+ENTRY_KEY_READ_TIMEOUT_S = 60
 SQL_ACK_DELIVERY = """
     UPDATE signal_deliveries
     SET acknowledged = true, acknowledged_at = NOW(), executed = true, executed_at = NOW()
@@ -712,9 +713,10 @@ class HostedTradingLoop:
             got = await conn.fetchval(SQL_ACK_DELIVERY, delivery_id)
         return got is not None
     
-    async def _with_current_keys(self, user: Dict) -> Optional[Dict]:
+    async def _with_current_keys(self, user: Dict) -> tuple:
         """The cycle's row may predate a key change: the entry is built from the pair stored NOW. Call only under the
-        in-flight token (setup-agent changes no key while one is held). None = do not enter; nothing is acknowledged."""
+        in-flight token (setup-agent changes no key while one is held). Returns (user, None), or (None, why) = do not
+        enter; nothing is acknowledged."""
         async def read():
             async with self.db_pool.acquire() as conn:
                 return await conn.fetchrow(SQL_CURRENT_KEYS, user['id'])
@@ -725,10 +727,19 @@ class HostedTradingLoop:
         else:
             why = 'no stored keys'
         if not row or not row['kraken_api_key_encrypted'] or not row['kraken_api_secret_encrypted']:
-            self.logger.warning(f"   ⏭️ {user['api_key'][:15]}...: entry deferred - current keys unreadable ({why})")
-            return None
+            return None, why
         return dict(user, kraken_api_key_encrypted=row['kraken_api_key_encrypted'],
-                    kraken_api_secret_encrypted=row['kraken_api_secret_encrypted'])
+                    kraken_api_secret_encrypted=row['kraken_api_secret_encrypted']), None
+
+    async def _entry_deferred(self, user: Dict, why: str, function: str) -> bool:
+        """The alarm for a deferred entry. Called after the in-flight token is released. Never raises; returns False."""
+        self.logger.warning(f"   ⏭️ {user['api_key'][:15]}...: entry deferred - current keys unreadable ({why})")
+        try:
+            await log_error_to_db(self.db_pool, user['api_key'], 'ENTRY_KEY_READ_FAILED',
+                                  f"entry deferred, current keys unreadable ({why})", {"function": function})
+        except Exception as e:
+            self.logger.error(f"   ⚠️ could not record ENTRY_KEY_READ_FAILED: {type(e).__name__}")
+        return False
 
     async def get_user_equity(self, exchange: ccxt.krakenfutures) -> float:
         """Get user's Kraken Futures equity"""
@@ -969,12 +980,12 @@ class HostedTradingLoop:
             return False
         tok = follower_guard.mark(user['id'])
         try:
-            current = await self._with_current_keys(user)
-            if current is None:
-                return False
-            return await self._execute_trade_locked(current, signal)
+            current, why = await self._with_current_keys(user)
+            if current is not None:
+                return await self._execute_trade_locked(current, signal)
         finally:
             follower_guard.clear(user['id'], tok)
+        return await self._entry_deferred(user, why, 'execute_trade')
 
     async def _execute_trade_locked(self, user: Dict, signal: Dict) -> bool:
         """Body of execute_trade; runs while the user's in-flight token is held."""
@@ -1580,12 +1591,12 @@ class HostedTradingLoop:
             return False
         tok = follower_guard.mark(user['id'])
         try:
-            current = await self._with_current_keys(user)
-            if current is None:
-                return False
-            return await self._execute_hold_locked(current, hold)
+            current, why = await self._with_current_keys(user)
+            if current is not None:
+                return await self._execute_hold_locked(current, hold)
         finally:
             follower_guard.clear(user['id'], tok)
+        return await self._entry_deferred(user, why, 'execute_hold_entry')
 
     async def _hold_refuse(self, user, hold, code, detail='', ack=True):
         """A refusal. ack=True (default) = definitive: the delivery is acknowledged so it is not retried (and alarmed)

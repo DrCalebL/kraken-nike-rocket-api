@@ -128,7 +128,8 @@ The guardian closes or restores those rows; `closed_manual` only after 240 s of 
 - A renewed key is used at once: loop, monitor and guardian rebuild a cached client whose credentials changed.
 - Entries (`execute_trade`, `execute_hold_entry`) re-read the stored keys right after `follower_guard.mark`, and setup
   answers 409 while `is_inflight` (no await from that check to its commit). Keep both: the row is written only after
-  the entry and its legs. Holds only with one web process. Refusals: `docs/runbooks/KRAKEN_KEY_CHANGE.md`.
+  the entry and its legs. Holds only with one web process, and no deploy while a signal is
+  executing (the token is in memory). Refusals: `docs/runbooks/KRAKEN_KEY_CHANGE.md`.
 
 ## Testing and gates
 - Gate: `pip install -r requirements-gate.txt` (CPython 3.13; not the production set), then

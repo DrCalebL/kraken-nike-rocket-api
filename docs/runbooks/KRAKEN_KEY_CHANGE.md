@@ -17,6 +17,9 @@ Setup stores nothing when it refuses. There is no admin override: the checks pro
     WHERE user_id = <id> AND status IN ('open', 'needs_recovery');`
 2. Is the new key really for the same Kraken account? If a trade was just opened, one retry is enough. It is also
    refused when the row has no real order id yet, or its entry has left the last 100 fills and no TP/SL order is open.
+   If the old key no longer works, first save a new key for the account the trade is on, wait for the row to end,
+   then change accounts. If that is refused too: check on Kraken that the account is flat with no open orders, then ask
+   Claude to end the row in the database (owner's yes needed each time).
 3. Otherwise the customer closes that position on Kraken (the account the trade is on) and cancels its leftover orders.
-4. Wait until the query above returns no row (the monitor and guardian end it; do not edit rows by hand).
+4. Wait until the query above returns no row (the monitor and guardian end it; never edit rows outside the exception in step 2).
 5. The customer runs setup again.

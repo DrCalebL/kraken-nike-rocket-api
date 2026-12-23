@@ -24,4 +24,8 @@ Before a deploy (owner, names and counts only): Railway has `COINBASE_WEBHOOK_SE
   Unreadable keys: no entry, the delivery stays unacknowledged and is retried inside its 15 minutes.
 - Overdue text: "... Renewing the key for the same account works while it still shows trades we recorded. ..."
 - Kraken key permissions are not checked: ccxt's `krakenfutures` lists no call that reads them.
+- The key read before an entry allows 60 s (synchronous exchange calls of the batch hold it up); a deferral writes
+  `ENTRY_KEY_READ_FAILED`.
+- Accepted limit: the narrow bill case (it needs a second account that already traded on that Kraken account) is not
+  closed.
 
