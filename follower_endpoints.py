@@ -6,8 +6,6 @@ FastAPI endpoints for managing followers, signals, and payments.
 
 Endpoints:
 - POST /api/broadcast-signal - Receive signals from master algo
-- GET /api/latest-signal - Followers poll for new signals
-- POST /api/report-pnl - Followers report trade results
 - POST /api/users/register - New user signup
 - GET /api/users/verify - Verify user access
 - GET /api/users/stats - Get user statistics

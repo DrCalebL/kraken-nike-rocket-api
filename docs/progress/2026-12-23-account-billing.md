@@ -9,8 +9,11 @@ Spec sections 3.1-3.5 (3.5 in its Kraken part 1 form), 3.8, 3.9, 4, 5. Not pushe
   Kraken account is refused while the first owes or has an open trade.
 - Key out of page addresses, mails and Coinbase data; CSV downloads and portfolio reads send `X-API-Key`.
 - Not done: spec 3.6 (recognise the Kraken account, incl. the overdue-wallet-change refusal) and 3.7 (renewed key).
-- Not run: `tests/test_billing_sql_pg.py` (no Postgres here); no real browser.
+- `tests/test_billing_sql_pg.py`: 8 of 8 on a real Postgres 17.12. No real browser yet.
+- Independent Opus review (money, access, regression) of `d543ea1`: PASS, no blocker or major.
 
-Before a deploy (owner, names and counts only): Railway has `COINBASE_WEBHOOK_SECRET`, `COINBASE_COMMERCE_API_KEY`,
-`ADMIN_PASSWORD`; `billing_invoices` / `billing_cycles` have the columns the billing SQL uses and no CHECK that forbids
-`'waived'`; accounts with access off and an empty or unknown reason (Setup no longer lifts those).
+Checked read-only in the live database on 2026-12-23: `billing_invoices` and `billing_cycles` have every column the SQL uses, with no CHECK
+constraint; nobody has access off, so no customer is stuck from the old verify (reason `Monthly fee overdue` with nothing pending).
+
+Before a deploy (owner, names only): Railway has `COINBASE_WEBHOOK_SECRET`, `COINBASE_COMMERCE_API_KEY`, `ADMIN_PASSWORD`. Repeat the stuck
+check: `SELECT id FROM follower_users WHERE NOT access_granted AND pending_invoice_id IS NULL`.
