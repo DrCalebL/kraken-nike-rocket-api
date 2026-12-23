@@ -120,9 +120,12 @@ The guardian closes or restores those rows; `closed_manual` only after 240 s of 
 - The service key is never read by `/dashboard` or put in an address: `static/key_intake.js` takes `?key=` / `#key=`
   in the browser; requests send `X-API-Key`. The `/dashboard` f-string has nothing to interpolate (double every brace).
 - `static/key_intake.js`, `login.html`, `tests/test_dashboard_key.py`, `test_payment_webhook.py` are byte-identical to
-  `hyperliquid-nike-rocket-api` (`test_key_not_in_urls.py` too, once HL takes its `textarea` fix).
-- Open: the Kraken account is still recognised by `kraken_account_id` (a hash that changes with every trade), and a
-  renewed key is picked up by the loop/monitor/guardian only after a restart (spec 3.6 + 3.7, ship together).
+  `hyperliquid-nike-rocket-api` and `test_key_not_in_urls.py`.
+- Which Kraken account: `_read_kraken_account` (last 100 fills + open orders, str ids) against `position_fills` and
+  `open_positions` order ids. Setup never writes `kraken_account_id` (display only). With an open trade the new key
+  must show an order of that trade; a failed read is 503, never "no match". Limit: our fills pushed out of the last 100
+  trades are not recognised. `position_fills` is created by no code here.
+- A renewed key is used at once: loop, monitor and guardian rebuild a cached client whose credentials changed.
 
 ## Testing and gates
 - Gate: `pip install -r requirements-gate.txt` (CPython 3.13; not the production set), then

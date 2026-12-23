@@ -8,7 +8,9 @@ Spec sections 3.1-3.5 (3.5 in its Kraken part 1 form), 3.8, 3.9, 4, 5. Not pushe
 - Payment, waive and cycle end are transactional; setup/start/verify keep hand suspensions; a second account on the same
   Kraken account is refused while the first owes or has an open trade.
 - Key out of page addresses, mails and Coinbase data; CSV downloads and portfolio reads send `X-API-Key`.
-- Not done: spec 3.6 (recognise the Kraken account, incl. the overdue-wallet-change refusal) and 3.7 (renewed key).
+- Part 2 (`claude/kraken-renewed-key`): 3.7 (renewed key used at once) and 3.6 (recognise the Kraken account by recorded
+  fill/order ids; an overdue customer stays on their own account). Also check `position_fills` exists with `user_id`,
+  `fill_id`, `kraken_order_id` before that deploy: without it every setup without an open trade answers 500.
 - Not run: `tests/test_billing_sql_pg.py` (no Postgres here); no real browser.
 
 Before a deploy (owner, names and counts only): Railway has `COINBASE_WEBHOOK_SECRET`, `COINBASE_COMMERCE_API_KEY`,

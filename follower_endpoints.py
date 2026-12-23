@@ -24,14 +24,15 @@ Updated: November 24, 2025
 
 from fastapi import APIRouter, HTTPException, Header, Depends, BackgroundTasks, Request
 from fastapi.responses import JSONResponse, HTMLResponse
-from sqlalchemy import case, or_, text
+from sqlalchemy import bindparam, case, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict
 import os
 import secrets
-import hashlib
+import asyncio
+import binascii
 import hmac
 import json
 import logging
@@ -40,6 +41,7 @@ import ccxt
 from pydantic import BaseModel, EmailStr
 
 import close_guard
+import follower_guard
 import hold_guard
 import signal_guard
 
@@ -69,136 +71,23 @@ SIGNAL_EXPIRATION_MINUTES = 15  # Signals expire after 15 minutes
 # KRAKEN ACCOUNT ID VERIFICATION (Anti-Abuse)
 # ═══════════════════════════════════════════════════════════════════════════
 
-async def fetch_kraken_account_uid(api_key: str, api_secret: str) -> tuple[str, Optional[str]]:
+def _read_kraken_account(api_key: str, api_secret: str) -> set:
     """
-    Generate a unique account fingerprint using trade history.
-    
-    The key insight: Trade history is IMMUTABLE and tied to the Kraken account,
-    not the API key. Even if a user creates a new API key, their trade history
-    stays the same. By hashing transaction IDs, we can fingerprint the account.
-    
-    Flow:
-    1. Fetch recent trade history from Kraken
-    2. Hash the transaction IDs to create a fingerprint
-    3. This fingerprint will be IDENTICAL for any API key from the same account
-    
-    Args:
-        api_key: Kraken Futures API public key
-        api_secret: Kraken Futures API private key
-        
-    Returns:
-        Tuple of (account_fingerprint, error_message)
-        - On success: (fingerprint_string, None)
-        - On failure: (None, error_message)
+    BLOCKING (call through asyncio.to_thread). The ids this Kraken account shows now: of its last 100 fills, their order
+    ids, and of its open orders. Same calls and same string form as position_fills / open_positions, so they compare
+    directly. An account with no trades gives an empty set. Raises on any failed read: never "no match" by accident.
     """
-    try:
-        # Create exchange instance
-        exchange = ccxt.krakenfutures({
-            'apiKey': api_key,
-            'secret': api_secret,
-            'enableRateLimit': True,
-        })
-        
-        fingerprint_data = []
-        
-        # Method 1: Get trade/fill history (most reliable fingerprint)
-        try:
-            logger.info("🔍 Fetching trade history for fingerprinting...")
-            fills_response = exchange.privateGetFills()
-            
-            if isinstance(fills_response, dict) and 'fills' in fills_response:
-                fills = fills_response['fills']
-                logger.info(f"📋 Found {len(fills)} fills in history")
-                
-                # Extract unique identifiers from fills
-                for fill in fills[:50]:  # Use up to 50 most recent
-                    if isinstance(fill, dict):
-                        # Collect immutable identifiers
-                        fill_id = fill.get('fill_id', fill.get('fillId', ''))
-                        trade_id = fill.get('trade_id', fill.get('tradeId', ''))
-                        order_id = fill.get('order_id', fill.get('orderId', ''))
-                        
-                        if fill_id:
-                            fingerprint_data.append(f"fill:{fill_id}")
-                        if trade_id:
-                            fingerprint_data.append(f"trade:{trade_id}")
-                        if order_id:
-                            fingerprint_data.append(f"order:{order_id}")
-                
-                if fingerprint_data:
-                    logger.info(f"✅ Collected {len(fingerprint_data)} identifiers from fills")
-        except Exception as e:
-            logger.warning(f"⚠️ fills endpoint failed: {e}")
-        
-        # Method 2: Get open orders (adds more data points)
-        try:
-            logger.info("🔍 Fetching open orders...")
-            orders_response = exchange.privateGetOpenorders()
-            
-            if isinstance(orders_response, dict) and 'openOrders' in orders_response:
-                orders = orders_response['openOrders']
-                for order in orders[:20]:
-                    if isinstance(order, dict):
-                        order_id = order.get('order_id', order.get('orderId', ''))
-                        if order_id:
-                            fingerprint_data.append(f"open:{order_id}")
-        except Exception as e:
-            logger.warning(f"⚠️ openorders endpoint failed: {e}")
-        
-        # Method 3: Get account balances as additional fingerprint component
-        # Even without trades, the specific balance breakdown can help
-        try:
-            logger.info("🔍 Fetching balance info...")
-            balance = exchange.fetch_balance()
-            
-            if 'info' in balance and isinstance(balance['info'], dict):
-                accounts_info = balance['info'].get('accounts', {})
-                
-                # Use the flex account balances as fingerprint data
-                # These are specific to the account
-                if 'flex' in accounts_info:
-                    flex = accounts_info['flex']
-                    if isinstance(flex, dict) and 'balances' in flex:
-                        balances = flex['balances']
-                        # Sort and include non-zero balances
-                        for currency, amount in sorted(balances.items()):
-                            if amount and float(amount) != 0:
-                                fingerprint_data.append(f"bal:{currency}:{amount}")
-        except Exception as e:
-            logger.warning(f"⚠️ balance fetch failed: {e}")
-        
-        # Generate fingerprint
-        if fingerprint_data:
-            # Sort for consistency, then hash
-            fingerprint_data.sort()
-            fingerprint_string = "|".join(fingerprint_data)
-            fingerprint_hash = hashlib.sha256(fingerprint_string.encode()).hexdigest()
-            
-            # Format as UUID-like string
-            formatted_uid = f"{fingerprint_hash[:8]}-{fingerprint_hash[8:12]}-{fingerprint_hash[12:16]}-{fingerprint_hash[16:20]}-{fingerprint_hash[20:32]}"
-            
-            logger.info(f"✅ Generated account fingerprint from {len(fingerprint_data)} data points: {formatted_uid[:20]}...")
-            return (formatted_uid, None)
-        
-        # Fallback: If no trade history and no meaningful data, use API key hash
-        # This is the weakest form - only blocks exact same API key reuse
-        logger.warning("⚠️ No trade history found - account may be new")
-        logger.info("🔍 Validating credentials...")
-        exchange.fetch_balance()  # Just validate
-        
-        api_key_hash = hashlib.sha256(api_key.encode()).hexdigest()[:36]
-        formatted_uid = f"{api_key_hash[:8]}-{api_key_hash[8:12]}-{api_key_hash[12:16]}-{api_key_hash[16:20]}-{api_key_hash[20:32]}"
-        
-        logger.warning(f"⚠️ Using API key hash as fallback (new account with no history): {formatted_uid[:20]}...")
-        return (formatted_uid, None)
-        
-    except ccxt.AuthenticationError as e:
-        return (None, f"Invalid Kraken API credentials: {str(e)}")
-    except ccxt.ExchangeError as e:
-        return (None, f"Kraken API error: {str(e)}")
-    except Exception as e:
-        logger.error(f"Error fetching Kraken account fingerprint: {e}")
-        return (None, f"Failed to verify Kraken credentials: {str(e)}")
+    exchange = ccxt.krakenfutures({
+        'apiKey': api_key,
+        'secret': api_secret,
+        'enableRateLimit': True,
+        'timeout': 10000,
+    })
+    exchange.fetch_balance()                       # proves the key
+    trades = exchange.fetch_my_trades(limit=100)
+    orders = exchange.fetch_open_orders()
+    found = [t.get(k) for t in trades for k in ('id', 'order')] + [o.get('id') for o in orders]
+    return {str(x) for x in found if x}
 
 
 MSG_RETIRED = "This endpoint is retired. Trading runs on our servers."
@@ -210,26 +99,49 @@ MSG_SETUP_SUSPENDED = "Your key is saved, but your account is suspended. Please 
 MSG_ACCOUNT_OWES = ("This Kraken account is already used by another Nike Rocket account with an unpaid bill, unbilled "
                     "profit or an open trade. Log in to that account, or contact support.")
 MSG_ACCOUNT_SUSPENDED = "This Kraken account is linked to a suspended account. Please contact support."
+MSG_OPEN_TRADE = ("You have an open trade. Wait until it closes before changing Kraken accounts. If this key is for the "
+                  "same account, contact support.")
+MSG_PAY_BEFORE_ACCOUNT = ("Please pay your open invoice before changing Kraken accounts. Renewing the key for the same "
+                          "account still works. If you cannot pay it, contact support.")
+MSG_BAD_KEY = ("Kraken did not accept this key. Check the key and secret, and that it is a Futures key that can read and "
+               "trade.")
+MSG_UNREADABLE = "Could not check your key with Kraken. Nothing was changed. Please try again in a minute."
+MSG_NOT_SAVED = "Could not save your settings. Nothing was changed. Please try again."
 
 
-def _has_active_row(db: Session, user_id: int) -> bool:
-    return bool(db.execute(text("SELECT COUNT(*) FROM open_positions WHERE user_id = :u "
-                                "AND status IN ('open', 'needs_recovery')"), {'u': user_id}).scalar())
+def _active_rows(db: Session, user_id: int) -> dict:
+    """{row id: the real exchange order ids of that open / needs_recovery row}"""
+    rows = db.execute(text("SELECT id, entry_order_id, sl_order_id, tp_order_id FROM open_positions WHERE user_id = :u "
+                           "AND status IN ('open', 'needs_recovery')"), {'u': user_id})
+    return {r[0]: {follower_guard.real_oid(v) for v in r[1:]} - {None} for r in rows}
 
 
-async def check_kraken_account_abuse(kraken_account_id: str, current_user_id: int, db: Session) -> tuple[bool, Optional[str]]:
+def _recorded_ids(db: Session, user_id: int) -> set:
+    """Every fill and order id we ever recorded for this user."""
+    found = set()
+    for sql in ("SELECT fill_id, kraken_order_id FROM position_fills WHERE user_id = :u",
+                "SELECT entry_order_id, sl_order_id, tp_order_id FROM open_positions WHERE user_id = :u"):
+        for r in db.execute(text(sql), {'u': user_id}):
+            found.update(follower_guard.real_oid(v) for v in r)
+    return found - {None}
+
+
+def check_kraken_account_abuse(ids: set, current_user_id: int, db: Session) -> tuple[bool, Optional[str]]:
     """
-    May this Kraken account move to this user? Every other account on it is asked: (blocked, message for the customer).
-    The message and the log name no other customer.
+    May the Kraken account that shows these ids move to this user? Every other account with one of them on record is
+    asked: (blocked, message for the customer). The message and the log name no other customer.
     """
-    existing_users = db.query(User).filter(
-        User.kraken_account_id == kraken_account_id,
-        User.id != current_user_id  # Exclude current user (re-setup case)
-    ).all()
+    if not ids:
+        return (False, None)
+    found = db.execute(text(
+        "SELECT user_id FROM position_fills WHERE fill_id IN :ids OR kraken_order_id IN :ids UNION "
+        "SELECT user_id FROM open_positions WHERE entry_order_id IN :ids OR sl_order_id IN :ids "
+        "OR tp_order_id IN :ids").bindparams(bindparam('ids', expanding=True)), {'ids': sorted(ids)})
+    others = [r[0] for r in found if r[0] != current_user_id]
 
-    for existing_user in existing_users:
+    for existing_user in db.query(User).filter(User.id.in_(others)).order_by(User.id).all():
         why = existing_user.blocks_new_account()
-        if why == 'owes' or _has_active_row(db, existing_user.id):
+        if why == 'owes' or _active_rows(db, existing_user.id):
             message = MSG_ACCOUNT_OWES
         elif why == 'suspended':
             message = MSG_ACCOUNT_SUSPENDED
@@ -1137,15 +1049,11 @@ async def setup_agent(
     Auth: Requires user API key
     
     This endpoint:
-    1. Validates Kraken credentials by calling their API
-    2. Fetches and stores Kraken account UID (anti-abuse measure)
-    3. Checks if this Kraken account has unpaid invoices from previous accounts
-    4. Encrypts and stores Kraken credentials
-    5. Marks user as ready for agent activation
-    6. Multi-agent manager will pick them up automatically
-    
-    ANTI-ABUSE: Users cannot create new accounts to avoid paying invoices.
-    The Kraken account UID is tied to their KYC-verified identity.
+    1. Reads the account behind the new key (balance, last fills, open orders)
+    2. With an open trade, that must be the account the trade is on; otherwise no other Nike Rocket account that owes
+       may hold one of those ids, and the user's own overdue invoice keeps them on their own account
+    3. Encrypts and stores Kraken credentials
+    4. Marks user as ready for agent activation
     """
     
     # Find user
@@ -1164,50 +1072,38 @@ async def setup_agent(
         raise HTTPException(status_code=400, detail="Invalid Kraken API secret format")
     
     try:
-        # ═══════════════════════════════════════════════════════════════
-        # STEP 1: Validate credentials and fetch Kraken Account UID
-        # ═══════════════════════════════════════════════════════════════
-        logger.info(f"🔐 Validating Kraken credentials for: {user.email}")
+        logger.info(f"🔐 Validating Kraken credentials for user {user.id}")
+        try:
+            ids = await asyncio.to_thread(_read_kraken_account, data.kraken_api_key, data.kraken_api_secret)
+        except (ccxt.AuthenticationError, binascii.Error) as e:     # binascii: a mis-pasted secret
+            logger.warning(f"❌ Kraken refused the key of user {user.id}: {type(e).__name__}")
+            raise HTTPException(status_code=400, detail=MSG_BAD_KEY)
+        except Exception as e:
+            logger.warning(f"❌ Kraken account of user {user.id} unreadable: {type(e).__name__}")
+            raise HTTPException(status_code=503, detail=MSG_UNREADABLE)
         
-        kraken_account_uid, error = await fetch_kraken_account_uid(
-            data.kraken_api_key, 
-            data.kraken_api_secret
-        )
-        
-        if error:
-            logger.warning(f"❌ Credential validation failed for {user.email}: {error}")
-            raise HTTPException(status_code=400, detail=error)
-        
-        logger.info(f"✅ Kraken credentials valid. Account UID: {kraken_account_uid[:20]}...")
-        
-        # ═══════════════════════════════════════════════════════════════
-        # STEP 2: Check for abuse (unpaid invoices from previous accounts)
-        # ═══════════════════════════════════════════════════════════════
-        is_blocked, block_reason = await check_kraken_account_abuse(
-            kraken_account_uid, 
-            user.id, 
-            db
-        )
-        
-        if is_blocked:
-            logger.warning(f"🚫 Setup blocked for {user.email}: {block_reason}")
-            raise HTTPException(
-                status_code=403, 
-                detail=block_reason
-            )
-        
-        # ═══════════════════════════════════════════════════════════════
-        # STEP 3: Store credentials and Kraken account UID
-        # ═══════════════════════════════════════════════════════════════
-        
-        # Read again after the Kraken check above: an admin suspension or an invoice set meanwhile must count
+        # Read again after the Kraken calls: an admin suspension or an invoice set meanwhile must count
         db.refresh(user)
+
+        rows = _active_rows(db, user.id)
+        if rows:
+            # Same account only if it shows an order of one of THOSE rows: then only the key changes
+            if not ids & set().union(*rows.values()):
+                raise HTTPException(status_code=409, detail=MSG_OPEN_TRADE)
+        else:
+            is_blocked, block_reason = check_kraken_account_abuse(ids, user.id, db)
+            if is_blocked:
+                raise HTTPException(status_code=403, detail=block_reason)
+            # An overdue bill stays with its account. Nothing recorded seen = cannot tell = refused while overdue
+            if not user.check_payment_status() and not ids & _recorded_ids(db, user.id):
+                raise HTTPException(status_code=403, detail=MSG_PAY_BEFORE_ACCOUNT)
+
+        # A trade that appeared since the look above was not checked
+        if set(_active_rows(db, user.id)) - set(rows):
+            raise HTTPException(status_code=409, detail=MSG_OPEN_TRADE)
 
         # Encrypt and store credentials
         user.set_kraken_credentials(data.kraken_api_key, data.kraken_api_secret)
-        
-        # Store Kraken account UID (for future abuse checks)
-        user.kraken_account_id = kraken_account_uid
         
         # Mark as ready
         user.credentials_set = True
@@ -1218,7 +1114,6 @@ async def setup_agent(
         db.commit()
         
         logger.info(f"✅ Credentials set for user: {user.email}")
-        logger.info(f"   Kraken Account ID: {kraken_account_uid[:20]}...")
         logger.info(f"   Agent will start automatically within 5 minutes")
         
         response = {
@@ -1239,8 +1134,8 @@ async def setup_agent(
         raise  # Re-raise HTTP exceptions as-is
     except Exception as e:
         db.rollback()
-        logger.error(f"❌ Error setting up agent: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to setup agent: {str(e)}")
+        logger.error(f"❌ Error setting up agent: {type(e).__name__}")      # the text can carry the key or SQL values
+        raise HTTPException(status_code=500, detail=MSG_NOT_SAVED)
 
 
 @router.get("/api/agent-status")
