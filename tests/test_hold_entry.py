@@ -656,29 +656,13 @@ def test_a_master_trade_id_of_a_t1_signal_is_not_a_hold(monkeypatch, tmp_path):
     assert _post_hold(a, _hold_payload()).status_code == 422
 
 
-def test_the_legacy_latest_signal_endpoint_never_returns_a_hold(monkeypatch, tmp_path):
+def test_the_legacy_latest_signal_endpoint_is_retired_and_acknowledges_nothing(monkeypatch, tmp_path):
     a = _api(monkeypatch, tmp_path)
     _post_hold(a, _hold_payload())
     for key in ('nk_hold_user_1', 'nk_hold_user_4'):
         r = a.client.get('/api/latest-signal', headers={'X-API-Key': key})
-        assert r.status_code == 200 and r.json().get('signal') is None, r.text
-
-
-def test_the_legacy_endpoint_still_returns_a_t1_signal_next_to_a_hold(monkeypatch, tmp_path):
-    a = _api(monkeypatch, tmp_path)
-    _post_hold(a, _hold_payload())
-    s = a.Session()
-    fm = a.fm
-    t1 = fm.Signal(signal_id='sig-ada', action='BUY', symbol='ADA/USDT', entry_price=0.5, stop_loss=0.49,
-                   take_profit=0.52, leverage=2, risk_pct=0.01)
-    s.add(t1)
-    s.flush()
-    uid = s.query(fm.User).filter_by(api_key='nk_hold_user_1').one().id
-    s.add(fm.SignalDelivery(signal_id=t1.id, user_id=uid))
-    s.commit()
-    s.close()
-    r = a.client.get('/api/latest-signal', headers={'X-API-Key': 'nk_hold_user_1'})
-    assert r.json()['signal']['signal_id'] == 'sig-ada'
+        assert r.status_code == 410, r.text
+    assert _count(a, 'SELECT COUNT(*) FROM signal_deliveries WHERE acknowledged = :t', t=True) == 0
 
 
 def test_a_leader_exit_close_is_accepted_and_acknowledges_unexecuted_hold_deliveries(monkeypatch, tmp_path):

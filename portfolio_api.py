@@ -1070,7 +1070,7 @@ import io
 import csv
 
 @router.get("/api/portfolio/trades/monthly-csv")
-async def export_monthly_trades(request: Request, key: str, year: int, month: int):
+async def export_monthly_trades(request: Request, year: int, month: int, key: str = ""):
     """
     Export monthly trades as CSV for customer dashboard
     
@@ -1078,6 +1078,10 @@ async def export_monthly_trades(request: Request, key: str, year: int, month: in
     - Individual trade details
     - Net P&L summary at bottom
     """
+    api_key = request.headers.get("X-API-Key") or key
+    if not api_key:
+        raise HTTPException(status_code=401, detail="API key required")
+    
     DATABASE_URL = os.getenv("DATABASE_URL")
     if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
         DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
@@ -1088,7 +1092,7 @@ async def export_monthly_trades(request: Request, key: str, year: int, month: in
         # Verify user exists
         user = await conn.fetchrow(
             "SELECT id, email, fee_tier FROM follower_users WHERE api_key = $1",
-            key
+            api_key
         )
         
         if not user:
@@ -1205,7 +1209,7 @@ async def export_monthly_trades(request: Request, key: str, year: int, month: in
 
 
 @router.get("/api/portfolio/trades/yearly-csv")
-async def export_yearly_trades(request: Request, key: str, year: int):
+async def export_yearly_trades(request: Request, year: int, key: str = ""):
     """
     Export yearly trades as CSV for customer dashboard
     
@@ -1214,6 +1218,10 @@ async def export_yearly_trades(request: Request, key: str, year: int):
     - Monthly breakdown
     - Yearly summary
     """
+    api_key = request.headers.get("X-API-Key") or key
+    if not api_key:
+        raise HTTPException(status_code=401, detail="API key required")
+    
     DATABASE_URL = os.getenv("DATABASE_URL")
     if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
         DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
@@ -1224,7 +1232,7 @@ async def export_yearly_trades(request: Request, key: str, year: int):
         # Verify user exists
         user = await conn.fetchrow(
             "SELECT id, email, fee_tier FROM follower_users WHERE api_key = $1",
-            key
+            api_key
         )
         
         if not user:

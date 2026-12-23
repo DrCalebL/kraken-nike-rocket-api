@@ -23,7 +23,6 @@ import os
 import asyncio
 import asyncpg
 import hmac
-import re
 from html import escape as html_escape
 
 # Import follower system
@@ -504,32 +503,6 @@ async def root():
         "status": "online",
         "service": "$NIKEPIG's Massive Rocket API",
         "version": "1.1.0",
-        "endpoints": {
-            "signup": "/signup",
-            "login": "/login",
-            "setup": "/setup",
-            "dashboard": "/dashboard",
-            "broadcast": "/api/broadcast-signal",
-            "latest_signal": "/api/latest-signal",
-            "report_pnl": "/api/report-pnl",
-            "register": "/api/users/register",
-            "verify": "/api/users/verify",
-            "stats": "/api/users/stats",
-            "agent_status": "/api/agent-status",
-            "setup_agent": "/api/setup-agent",
-            "stop_agent": "/api/stop-agent",
-            "portfolio_stats": "/api/portfolio/stats",
-            "portfolio_trades": "/api/portfolio/trades",
-            "portfolio_deposit": "/api/portfolio/deposit",
-            "portfolio_withdraw": "/api/portfolio/withdraw",
-            "pay": "/api/pay/{api_key}",
-            "webhook": "/api/payments/webhook",
-            "billing_summary": "/api/admin/billing/summary",
-            "process_billing": "/api/admin/billing/process-monthly",
-            "verify_billing": "/api/admin/billing/verify-accuracy",
-            "reconcile_trades": "/api/admin/reconcile-trades/{user_id}",
-            "reconcile_all": "/api/admin/reconcile-all-trades"
-        },
         "user_links": {
             "new_users": "Visit /signup to create an account",
             "returning_users": "Visit /login to access your dashboard"
@@ -542,8 +515,10 @@ async def health():
 
 # Test email notification endpoint
 @app.get("/test-email")
-async def test_email():
+async def test_email(password: str = ""):
     """Test Resend email notifications for failsafe alerts"""
+    if not admin_password_ok(password):
+        raise HTTPException(status_code=401, detail="Unauthorized")
     from order_utils import notify_admin
     result = await notify_admin(
         title="🧪 Test Notification",
@@ -554,7 +529,7 @@ async def test_email():
         },
         level="info"
     )
-    return {"status": "sent" if result else "failed", "to": "calebws87@gmail.com"}
+    return {"status": "sent" if result else "failed"}
 
 # Admin Dashboard (NEW!)
 @app.get("/admin", response_class=HTMLResponse)
@@ -1511,45 +1486,26 @@ async def admin_waive_invoice(user_id: int, password: str = ""):
     """Waive current pending invoice for a user"""
     if not admin_password_ok(password):
         raise HTTPException(status_code=401, detail="Unauthorized")
-    
+
+    db_pool = None
     try:
         db_pool = await asyncpg.create_pool(DATABASE_URL)
-        
-        async with db_pool.acquire() as conn:
-            # Clear pending invoice
-            result = await conn.execute("""
-                UPDATE follower_users
-                SET 
-                    pending_invoice_id = NULL,
-                    pending_invoice_amount = 0,
-                    invoice_due_date = NULL
-                WHERE id = $1 AND pending_invoice_id IS NOT NULL
-            """, user_id)
-            
-            if result == "UPDATE 0":
-                await db_pool.close()
-                return {
-                    "status": "skipped",
-                    "message": "No pending invoice for this user"
-                }
-            
-            # Update billing cycle status
-            await conn.execute("""
-                UPDATE billing_cycles
-                SET invoice_status = 'waived'
-                WHERE user_id = $1 
-                AND invoice_status = 'pending'
-                ORDER BY id DESC LIMIT 1
-            """, user_id)
-        
-        await db_pool.close()
-        
+
+        if not await BillingServiceV2(db_pool).waive_invoice(user_id):
+            return {
+                "status": "skipped",
+                "message": "No pending invoice for this user"
+            }
+
         return {
             "status": "success",
             "message": f"Invoice waived for user {user_id}"
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if db_pool is not None:
+            await db_pool.close()
 
 
 @app.post("/api/admin/billing/restore-access/{user_id}")
@@ -2067,7 +2023,7 @@ async def login_page():
                             <p>Enter your API key to access your dashboard</p>
                         </div>
                         
-                        <form onsubmit="event.preventDefault(); window.location.href='/dashboard?key='+document.getElementById('apiKey').value">
+                        <form onsubmit="event.preventDefault(); var k = document.getElementById('apiKey').value.trim(), next = '/dashboard'; try { localStorage.setItem('apiKey', k); } catch (e) { next += '#key=' + encodeURIComponent(k); } window.location.href = next">
                             <div class="form-group">
                                 <label for="apiKey">Your API Key</label>
                                 <input 
@@ -2108,18 +2064,14 @@ async def login_page():
 @app.get("/dashboard", response_class=HTMLResponse)
 async def portfolio_dashboard(request: Request):
     """Portfolio tracking dashboard with API key input"""
-    
-    # Get API key from query parameter (optional)
-    # It is written into the page's HTML and script below: only plain key characters, or no key at all
-    api_key = request.query_params.get('key', '').strip()
-    if not re.fullmatch(r'[A-Za-z0-9_-]{1,200}', api_key):
-        api_key = ''
 
+    # The key is never read here: static/key_intake.js takes it from the address in the browser.
     html = f"""
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <script src="/static/key_intake.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>$NIKEPIG's Massive Rocket - Portfolio Dashboard</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2243,7 +2195,16 @@ async def portfolio_dashboard(request: Request):
             color: #6b7280;
             margin-bottom: 20px;
         }}
-        
+
+        /* inside the white setup card: full width under Start Tracking, in the card's colour */
+        .setup-wizard .logout-btn {{
+            position: static;
+            width: 100%;
+            margin-top: 12px;
+            color: #667eea;
+            border-color: #667eea;
+        }}
+
         /* Dashboard */
         .hero {{
             text-align: center;
@@ -2997,7 +2958,7 @@ async def portfolio_dashboard(request: Request):
                     type="text" 
                     id="api-key-input" 
                     placeholder="nk_..." 
-                    value="{api_key}"
+                    value=""
                 >
             </div>
             
@@ -3022,6 +2983,7 @@ async def portfolio_dashboard(request: Request):
             <button class="btn" onclick="initializePortfolio()">Start Tracking</button>
             
             <div id="setup-message" style="display: none;"></div>
+            <button class="logout-btn" onclick="logout()">Change API Key</button>
         </div>
         
         <!-- Dashboard -->
@@ -3933,7 +3895,7 @@ async def portfolio_dashboard(request: Request):
     </div>
     
     <script>
-        let currentApiKey = '{api_key}';
+        let currentApiKey = window.nrKey ? window.nrKey() : '';
         let currentPeriod = '30d';
         
         // Safety section toggle
@@ -4002,7 +3964,7 @@ async def portfolio_dashboard(request: Request):
                     statusHTML = '🟡 <strong>Ready</strong> - Agent configured but stopped';
                     statusClass = 'status-ready';
                 }} else {{
-                    statusHTML = '🔴 <strong>Not Configured</strong> - <a href="/setup?key=' + currentApiKey + '" style="color: #dc2626;">Complete setup</a>';
+                    statusHTML = '🔴 <strong>Not Configured</strong> - <a href="/setup" style="color: #dc2626;">Complete setup</a>';
                     statusClass = 'status-error';
                 }}
                 
@@ -4053,24 +4015,23 @@ async def portfolio_dashboard(request: Request):
             }}
             
             currentApiKey = apiKey;
-            localStorage.setItem('apiKey', apiKey);
-            
+            try {{ localStorage.setItem('apiKey', apiKey); }} catch (e) {{}}  // blocked storage: kept in memory
+
             // Try to load stats
             checkPortfolioStatus();
         }}
         
         function logout() {{
             stopAgentStatusMonitoring();
-            localStorage.removeItem('apiKey');
+            try {{ localStorage.removeItem('apiKey'); }} catch (e) {{}}
             currentApiKey = '';
-            document.getElementById('login-screen').style.display = 'block';
-            document.getElementById('setup-wizard').style.display = 'none';
-            document.getElementById('dashboard').style.display = 'none';
+            document.getElementById('api-key-input').value = '';
+            location.replace('/dashboard');  // a fresh page: nothing of the previous account stays in it
         }}
         
         async function checkPortfolioStatus() {{
             try {{
-                const response = await fetch(`/api/portfolio/balance-summary?key=${{currentApiKey}}`, {{
+                const response = await fetch(`/api/portfolio/balance-summary`, {{
                     headers: {{'X-API-Key': currentApiKey}}
                 }});
                 
@@ -4155,7 +4116,7 @@ async def portfolio_dashboard(request: Request):
                     if (data.message.includes('set up your trading agent')) {{
                         showError('setup-message', 
                             data.message + '<br><br>' +
-                            '<a href="/setup?key=' + currentApiKey + '" ' +
+                            '<a href="/setup" ' +
                             'style="color: #ffffff; text-decoration: underline; font-weight: bold;">' +
                             '→ Go to Agent Setup</a>');
                     }} else {{
@@ -4289,7 +4250,9 @@ async def portfolio_dashboard(request: Request):
         // NEW: Load balance summary
         async function loadBalanceSummary() {{
             try {{
-                const response = await fetch(`/api/portfolio/balance-summary?key=${{currentApiKey}}`);
+                const response = await fetch(`/api/portfolio/balance-summary`, {{
+                    headers: {{'X-API-Key': currentApiKey}}
+                }});
                 
                 if (response.status === 401) {{
                     // Invalid API key - redirect to login
@@ -4515,7 +4478,7 @@ async def portfolio_dashboard(request: Request):
                 }}
                 
                 // Build URL with optional date filters
-                let url = `/api/portfolio/transactions?key=${{currentApiKey}}&limit=${{TRANSACTIONS_PER_PAGE}}&offset=${{transactionOffset}}`;
+                let url = `/api/portfolio/transactions?limit=${{TRANSACTIONS_PER_PAGE}}&offset=${{transactionOffset}}`;
                 if (txStartDate) {{
                     url += `&start_date=${{txStartDate}}`;
                 }}
@@ -4523,7 +4486,7 @@ async def portfolio_dashboard(request: Request):
                     url += `&end_date=${{txEndDate}}`;
                 }}
                 
-                const response = await fetch(url);
+                const response = await fetch(url, {{headers: {{'X-API-Key': currentApiKey}}}});
                 const data = await response.json();
                 
                 if (data.status === 'success') {{
@@ -4561,7 +4524,9 @@ async def portfolio_dashboard(request: Request):
         
         async function loadEquityCurve() {{
             try {{
-                const response = await fetch(`/api/portfolio/equity-curve?key=${{currentApiKey}}`);
+                const response = await fetch(`/api/portfolio/equity-curve`, {{
+                    headers: {{'X-API-Key': currentApiKey}}
+                }});
                 const data = await response.json();
                 
                 // Update summary stats (these should always be available)
@@ -4757,7 +4722,9 @@ async def portfolio_dashboard(request: Request):
         // ==================== OPEN POSITIONS FUNCTIONS ====================
         async function loadPositions() {{
             try {{
-                const response = await fetch(`/api/portfolio/open-positions?key=${{currentApiKey}}`);
+                const response = await fetch(`/api/portfolio/open-positions`, {{
+                    headers: {{'X-API-Key': currentApiKey}}
+                }});
                 const data = await response.json();
                 
                 const listDiv = document.getElementById('open-positions-list');
@@ -5385,7 +5352,7 @@ ROI: ${{roi}}`;
                 }} else {{
                     // Agent not configured
                     if (topBanner) {{
-                        topBanner.innerHTML = '🔴 <strong>Not Configured</strong> - <a href="/setup?key=' + currentApiKey + '" style="color: #dc2626;">Complete setup</a>';
+                        topBanner.innerHTML = '🔴 <strong>Not Configured</strong> - <a href="/setup" style="color: #dc2626;">Complete setup</a>';
                         topBanner.className = 'agent-status status-error';
                     }}
                     
@@ -5397,7 +5364,7 @@ ROI: ${{roi}}`;
                     document.getElementById('stop-agent-btn').style.display = 'none';
                     
                     document.getElementById('agent-details').innerHTML = 
-                        '<a href="/setup?key=' + currentApiKey + '" style="color: #667eea;">Set up your agent first →</a>';
+                        '<a href="/setup" style="color: #667eea;">Set up your agent first →</a>';
                 }}
                 
             }} catch (error) {{
@@ -5568,19 +5535,35 @@ ROI: ${{roi}}`;
             document.getElementById('export-month').value = String(currentMonth).padStart(2, '0');
         }}
         
+        async function downloadCsv(path, filename) {{
+            try {{
+                const response = await fetch(path, {{headers: {{'X-API-Key': currentApiKey}}}});
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const url = URL.createObjectURL(await response.blob());
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }} catch (error) {{
+                console.error('Error downloading CSV:', error);
+                alert('Could not download the file. Please try again.');
+            }}
+        }}
+
         function downloadMonthlyTrades() {{
             const month = document.getElementById('export-month').value;
             const year = document.getElementById('export-month-year').value;
-            
-            const url = `/api/portfolio/trades/monthly-csv?key=${{currentApiKey}}&year=${{year}}&month=${{month}}`;
-            window.location.href = url;
+
+            return downloadCsv(`/api/portfolio/trades/monthly-csv?year=${{year}}&month=${{month}}`, `trades_${{year}}_${{month}}.csv`);
         }}
-        
+
         function downloadYearlyTrades() {{
             const year = document.getElementById('export-year').value;
-            
-            const url = `/api/portfolio/trades/yearly-csv?key=${{currentApiKey}}&year=${{year}}`;
-            window.location.href = url;
+
+            return downloadCsv(`/api/portfolio/trades/yearly-csv?year=${{year}}`, `trades_${{year}}.csv`);
         }}
         
         function showError(elementId, message) {{

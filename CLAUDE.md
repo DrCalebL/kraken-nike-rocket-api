@@ -111,13 +111,27 @@ writes `_record_unprotected_position (status='needs_recovery')` with the levels 
 The guardian closes or restores those rows; `closed_manual` only after 240 s of confirmed flat. Symbols map via
 `SYMBOL_MAP` (API `ADA/USDT` → Kraken `PF_ADAUSD`).
 
+## Accounts, billing, keys (2026-12-23; spec in `hyperliquid-nike-rocket-api` 2026-12-23-account-billing-consensus.md)
+- Money state changes only in `billing_service_30day`: `_settle` (payment or `waive_invoice`) and the cycle end (per-user
+  advisory lock, re-read, mails after commit). `billing_invoices` / `billing_cycles` are created by no code here.
+- Only `User.refresh_access` (Setup, Start) lifts a billing suspension (`follower_models.BILLING_REASONS`); a hand
+  suspension is the admin's alone. `/api/users/verify` never writes. Stop turns "Unpaid invoice - agent paused" into
+  "Monthly fee overdue" so a later payment does not restart the agent.
+- The service key is never read by `/dashboard` or put in an address: `static/key_intake.js` takes `?key=` / `#key=`
+  in the browser; requests send `X-API-Key`. The `/dashboard` f-string has nothing to interpolate (double every brace).
+- `static/key_intake.js`, `login.html`, `tests/test_dashboard_key.py`, `test_payment_webhook.py` are byte-identical to
+  `hyperliquid-nike-rocket-api` (`test_key_not_in_urls.py` too, once HL takes its `textarea` fix).
+- Open: the Kraken account is still recognised by `kraken_account_id` (a hash that changes with every trade), and a
+  renewed key is picked up by the loop/monitor/guardian only after a restart (spec 3.6 + 3.7, ship together).
+
 ## Testing and gates
 - Gate: `pip install -r requirements-gate.txt` (CPython 3.13; not the production set), then
   `python tools/run_gates.py` must print `GATES PASS` (0 failures, errors, skips). Tests run offline: the
   network is blocked and production credentials are scrubbed. Alternative env: py3.11 venv with
   `requirements.txt` + `requirements-test.txt`.
 - Offline fakes in `tests/fakes/` (`fake_krakenfutures.py`, `fake_pool.py`). `test_billing_integration.py`
-  needs `TEST_DATABASE_URL` and is outside the gate.
+  needs `TEST_DATABASE_URL` and is outside the gate, as is
+  `test_billing_sql_pg.py` (billing SQL on a throwaway Postgres; run before a billing release).
 - `tools/chaos_follower.py` is owner-run only, against the Kraken demo venue.
 - Always `python -m py_compile <file>` after edits.
 

@@ -778,7 +778,9 @@ def test_wave1_shared_files_are_byte_identical_to_ddb1e38(rel, sha):
     assert _sha_lf(os.path.join(ROOT, rel)) == sha
 
 
-MAIN_SHA_DDB1E38 = '95ae3c798af32660fba8bf17cf30ef4a39ffe27a47953802281c7bfc85b8c0f0'   # re-pinned 2026-12-23: /dashboard key check + escaped admin error page
+# re-pinned 2026-12-23 (account/billing port): key no longer read by /dashboard or put in any address, waive via
+# BillingServiceV2, / lists no endpoints, /test-email needs the admin password; earlier: escaped admin error page
+MAIN_SHA_DDB1E38 = '5bc4bc9dc0c9f0b85bd65c9d337a73479d16e52cbb0ed1638225600275dd6b00'
 MIG_START, MIG_END = '# T1-CLOSE MIGRATIONS:START', '# T1-CLOSE MIGRATIONS:END'
 
 
