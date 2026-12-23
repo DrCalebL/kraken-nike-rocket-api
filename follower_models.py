@@ -23,6 +23,9 @@ from config import get_fee_rate, get_tier_display
 
 Base = declarative_base()
 
+# suspensions that paying (or a waive) lifts; any other suspension is the admin's alone
+BILLING_REASONS = ('Unpaid invoice - agent paused', 'Monthly fee overdue')
+
 # Encryption key for credentials (store in environment variable!)
 ENCRYPTION_KEY = os.getenv("CREDENTIALS_ENCRYPTION_KEY")
 if ENCRYPTION_KEY:
@@ -147,6 +150,23 @@ class User(Base):
         
         # If past due date, access is revoked
         return now <= due_date
+
+    def refresh_access(self):
+        """None = may trade; 'unpaid' = an invoice is overdue; 'suspended' = only the admin can lift it.
+        Lifts a billing suspension once nothing is overdue. The caller commits."""
+        if not self.check_payment_status():
+            return 'unpaid'
+        if self.suspension_reason in BILLING_REASONS:
+            self.access_granted, self.suspended_at, self.suspension_reason = True, None, None
+        return None if self.access_granted else 'suspended'
+
+    def blocks_new_account(self):
+        """Why the exchange account of this user may not move to another user: 'owes', 'suspended' or None."""
+        if self.pending_invoice_id or ((self.current_cycle_profit or 0) > 0 and self.fee_percentage > 0):
+            return 'owes'
+        if not self.access_granted and self.suspension_reason not in BILLING_REASONS:
+            return 'suspended'
+        return None
     
     @property
     def fee_percentage(self) -> float:
