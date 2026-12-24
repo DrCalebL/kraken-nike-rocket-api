@@ -30,12 +30,15 @@ from typing import Optional, List, Dict
 import os
 import secrets
 import asyncio
+import base64
 import binascii
+import hashlib
 import hmac
 import json
 import logging
 import time
 import ccxt
+import requests
 from pydantic import BaseModel, EmailStr
 
 import close_guard
@@ -88,6 +91,55 @@ def _read_kraken_account(api_key: str, api_secret: str) -> set:
     return {str(x) for x in found if x}
 
 
+# What a key may do, asked of Kraken itself (docs.kraken.com/api-reference/api-keys/check-v3-api-key). ccxt 4.5.20 has
+# no call for it. The signed path follows the Futures REST guide and ccxt's rule for /api/history (the whole path after
+# the host); for this endpoint that is NOT confirmed against the live venue, so a 401 here counts as "no answer".
+KRAKEN_KEY_CHECK_URL = 'https://futures.kraken.com/api/auth/v1/api-keys/v3/check'
+KRAKEN_KEY_CHECK_SIGN_PATH = '/api/auth/v1/api-keys/v3/check'
+KRAKEN_KEY_ACCESS = ('NO_ACCESS', 'READ_ONLY', 'FULL_ACCESS')
+
+
+def _kraken_authent(api_secret: str, post_data: str, nonce: str, endpoint_path: str) -> str:
+    """Kraken Futures Authent: base64(HMAC-SHA512(base64decode(secret), SHA256(postData + nonce + endpointPath)))."""
+    digest = hashlib.sha256((post_data + nonce + endpoint_path).encode('utf-8')).digest()
+    return base64.b64encode(hmac.new(base64.b64decode(api_secret), digest, hashlib.sha512).digest()).decode()
+
+
+def _check_kraken_key(api_key: str, api_secret: str) -> Optional[dict]:
+    """
+    BLOCKING (call through asyncio.to_thread). {'uid', 'general'} of this Kraken Futures key, general being one of
+    KRAKEN_KEY_ACCESS; sending orders needs FULL_ACCESS. None = no answer: env KRAKEN_KEY_CHECK is not '1' (then no
+    request is made), or any error, timeout, status other than 200 or unexpected shape. One GET, never retried, never
+    an order or a cancel. Nothing is logged here and no exception leaves: the text could carry the key.
+    """
+    if os.getenv('KRAKEN_KEY_CHECK') != '1':
+        return None
+    try:
+        headers = {'APIKey': api_key, 'Accept': 'application/json',
+                   'Authent': _kraken_authent(api_secret, '', '', KRAKEN_KEY_CHECK_SIGN_PATH)}
+        reply = requests.get(KRAKEN_KEY_CHECK_URL, headers=headers, timeout=10, allow_redirects=False)
+        if reply.status_code != 200:
+            return None
+        body = reply.json()
+        uid, general = body['accountUid'], body['permissions']['general']
+        if not isinstance(uid, str) or not uid or not isinstance(general, str) or general not in KRAKEN_KEY_ACCESS:
+            return None
+        return {'uid': uid, 'general': general}
+    except Exception:
+        return None
+
+
+def _log_key_check_unavailable(service_key: str, user_id: int):
+    """BLOCKING (call through asyncio.to_thread). One error_logs row; never raises."""
+    try:
+        from admin_dashboard import log_error
+        log_error(service_key, 'KEY_CHECK_UNAVAILABLE',
+                  'Kraken gave no usable answer about what this key may do. Setup went on without that check.',
+                  {'user_id': user_id})
+    except Exception as e:
+        logger.warning(f"   ⚠️ KEY_CHECK_UNAVAILABLE error_logs row not written: {type(e).__name__}")
+
+
 MSG_RETIRED = "This endpoint is retired. Trading runs on our servers."
 MSG_START_UNPAID = ("Your invoice is overdue, so new trades are paused. They can start again once it is paid. Use the "
                     "link in your invoice e-mail, or contact support.")
@@ -103,6 +155,8 @@ MSG_PAY_BEFORE_ACCOUNT = ("Please pay your open invoice before changing Kraken a
                           "account works while it still shows trades we recorded. If you cannot pay it, contact support.")
 MSG_BAD_KEY = ("Kraken did not accept this key. Check the key and secret, and that it is a Futures key that can read and "
                "trade.")
+MSG_KEY_CANNOT_TRADE = ("This Kraken key cannot place orders, so we cannot trade with it. In Kraken, create a Futures "
+                        "API key with General API set to Full access, then enter it here. Nothing was changed.")
 MSG_UNREADABLE = "Could not check your key with Kraken. Nothing was changed. Please try again in a minute."
 MSG_ENTRY_IN_FLIGHT = "A trade is being placed on your account right now. Please try again in a minute."
 MSG_NOT_SAVED = "Could not save your settings. Nothing was changed. Please try again."
@@ -1080,6 +1134,18 @@ async def setup_agent(
         except Exception as e:
             logger.warning(f"❌ Kraken account of user {user.id} unreadable: {type(e).__name__}")
             raise HTTPException(status_code=503, detail=MSG_UNREADABLE)
+
+        # Ships dark (KRAKEN_KEY_CHECK=1 switches it on). A key that cannot send orders is refused before anything is
+        # stored; no answer from Kraken leaves setup as it was and writes one row
+        if os.getenv('KRAKEN_KEY_CHECK') == '1':
+            service_key, user_id = user.api_key, user.id
+            checked = await asyncio.to_thread(_check_kraken_key, data.kraken_api_key, data.kraken_api_secret)
+            if checked is None:
+                logger.warning(f"   ⚠️ Kraken key check gave no answer for user {user_id}; setup goes on without it")
+                await asyncio.to_thread(_log_key_check_unavailable, service_key, user_id)
+            elif checked['general'] != 'FULL_ACCESS':
+                logger.warning(f"❌ Kraken key of user {user_id} cannot place orders: {checked['general']}")
+                raise HTTPException(status_code=400, detail=MSG_KEY_CANNOT_TRADE)
         
         # Read again after the Kraken calls: an admin suspension or an invoice set meanwhile must count
         db.refresh(user)
