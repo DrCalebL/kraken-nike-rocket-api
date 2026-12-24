@@ -533,7 +533,8 @@ def test_the_read_returns_ids_in_the_form_the_monitor_stores(monkeypatch):
     calls = http(monkeypatch, [FILL], [ORDER])
     ids = fe._read_kraken_account('key-0123456789', SECRET)
     assert ids == {FILL['fill_id'], FILL['order_id'], ORDER['order_id']}
-    assert [name for name, _ in calls] == ['instruments', 'accounts', 'fills', 'openorders']
+    # ccxt 4.5.20 (production) reads the public market list again while it is empty; only the private reads count
+    assert [name for name, _ in calls if name != 'instruments'] == ['accounts', 'fills', 'openorders']
     assert {timeout for _, timeout in calls} == {10000}
     client = ccxt.krakenfutures({'apiKey': 'key-0123456789', 'secret': SECRET})
     [trade] = client.fetch_my_trades(limit=100)                  # position_monitor: id and order, as they come
