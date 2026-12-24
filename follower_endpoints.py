@@ -1165,17 +1165,19 @@ async def get_agent_status(
             "agent_configured": False,
             "agent_active": False,
             "message": "Agent not configured. Please set up your Kraken credentials.",
-            "setup_url": "/setup"
+            "setup_url": "/setup",
+            "start_blocked": user.start_block()
         }
     
-    # Check if agent is active
+    # Check if agent is active. start_blocked: what Start would answer (None, 'unpaid', 'suspended'), read only
     return {
         "agent_configured": True,
         "agent_active": user.agent_active,
         "agent_started_at": user.agent_started_at.isoformat() if user.agent_started_at else None,
         "agent_last_poll": user.agent_last_poll.isoformat() if user.agent_last_poll else None,
         "access_granted": user.access_granted,
-        "email": user.email
+        "email": user.email,
+        "start_blocked": user.start_block()
     }
 
 

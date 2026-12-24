@@ -3931,6 +3931,23 @@ async def portfolio_dashboard(request: Request):
         // Agent Status Monitoring Functions
         // ═══════════════════════════════════════════════════════════════
         
+        // The one place for the billing banner, used by both status renderers. start_blocked is what Start would
+        // answer: 'unpaid' (an invoice is overdue) or 'suspended'. Anything else, or an older answer without the
+        // field, returns null and the banner stays as it was.
+        function billingBanner(data) {{
+            if (!data) return null;
+            if (data.start_blocked === 'suspended') {{
+                return {{ html: '🔴 <strong>Account suspended</strong> - contact support', cls: 'status-error' }};
+            }}
+            if (data.start_blocked === 'unpaid' && data.agent_active) {{
+                return {{ html: '🟡 <strong>Started</strong> - invoice overdue, no new trades', cls: 'status-ready' }};
+            }}
+            if (data.start_blocked === 'unpaid' && data.agent_configured) {{
+                return {{ html: '🟡 <strong>Ready</strong> - your invoice is overdue, so new trades are paused. Pay it, then press Start.', cls: 'status-ready' }};
+            }}
+            return null;
+        }}
+
         async function checkAgentStatusAPI() {{
             try {{
                 const response = await fetch('/api/agent-status', {{
@@ -3967,7 +3984,13 @@ async def portfolio_dashboard(request: Request):
                     statusHTML = '🔴 <strong>Not Configured</strong> - <a href="/setup" style="color: #dc2626;">Complete setup</a>';
                     statusClass = 'status-error';
                 }}
-                
+
+                const billing = billingBanner(statusData);
+                if (billing) {{
+                    statusHTML = billing.html;
+                    statusClass = billing.cls;
+                }}
+
                 statusElement.innerHTML = statusHTML;
                 statusElement.className = 'agent-status ' + statusClass;
                 
@@ -5366,7 +5389,14 @@ ROI: ${{roi}}`;
                     document.getElementById('agent-details').innerHTML = 
                         '<a href="/setup" style="color: #667eea;">Set up your agent first →</a>';
                 }}
-                
+
+                // Overdue invoice or suspension: only the top banner changes, same wording as displayAgentStatus
+                const billing = billingBanner(data);
+                if (billing && topBanner) {{
+                    topBanner.innerHTML = billing.html;
+                    topBanner.className = 'agent-status ' + billing.cls;
+                }}
+
             }} catch (error) {{
                 console.error('Error checking agent status:', error);
                 
