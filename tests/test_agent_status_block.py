@@ -175,9 +175,9 @@ GREEN = ('🟢 <strong>Agent Active</strong> - Following signals', 'agent-status
 READY = ('🟡 <strong>Ready</strong> - Agent configured but stopped', 'agent-status status-ready')
 NOT_SET = ('🔴 <strong>Not Configured</strong> - <a href="/setup" style="color: #dc2626;">Complete setup</a>',
            'agent-status status-error')
-READY_UNPAID = ('🟡 <strong>Ready</strong> - your invoice is overdue, so new trades are paused. Pay it, then press Start.',
+READY_UNPAID = ('🟡 <strong>Ready</strong> - your invoice is overdue, so new trades are paused until it is paid',
                 'agent-status status-ready')
-STARTED_UNPAID = ('🟡 <strong>Started</strong> - invoice overdue, no new trades', 'agent-status status-ready')
+STARTED_UNPAID = ('🟡 <strong>Started</strong> - your invoice is overdue, so no new trades until it is paid', 'agent-status status-ready')
 SUSPENDED = ('🔴 <strong>Account suspended</strong> - contact support', 'agent-status status-error')
 
 ON = dict(agent_configured=True, agent_active=True)

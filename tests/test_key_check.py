@@ -213,7 +213,7 @@ def test_no_answer_leaves_setup_as_today_plus_one_row(app, kraken, on, name, cap
     assert r.status_code == 200 and r.json()['agent_status'] == 'starting'
     assert stored(app) == (KEY, SECRET)
     [(api_key, error_type, message, context)] = kraken.logged
-    assert (api_key, error_type, context) == ('nk_1', 'KEY_CHECK_UNAVAILABLE', {'user_id': 1})
+    assert (api_key, error_type, context) == ('nk_1', 'KEY_CHECK_UNAVAILABLE', {'user_id': 1, 'severity': 'info'})
     for secret in (SECRET, KEY, 'SECRETTEXT'):
         assert secret not in caplog.text and secret not in r.text and secret not in message
 

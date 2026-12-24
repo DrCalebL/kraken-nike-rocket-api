@@ -3940,10 +3940,10 @@ async def portfolio_dashboard(request: Request):
                 return {{ html: '🔴 <strong>Account suspended</strong> - contact support', cls: 'status-error' }};
             }}
             if (data.start_blocked === 'unpaid' && data.agent_active) {{
-                return {{ html: '🟡 <strong>Started</strong> - invoice overdue, no new trades', cls: 'status-ready' }};
+                return {{ html: '🟡 <strong>Started</strong> - your invoice is overdue, so no new trades until it is paid', cls: 'status-ready' }};
             }}
             if (data.start_blocked === 'unpaid' && data.agent_configured) {{
-                return {{ html: '🟡 <strong>Ready</strong> - your invoice is overdue, so new trades are paused. Pay it, then press Start.', cls: 'status-ready' }};
+                return {{ html: '🟡 <strong>Ready</strong> - your invoice is overdue, so new trades are paused until it is paid', cls: 'status-ready' }};
             }}
             return null;
         }}

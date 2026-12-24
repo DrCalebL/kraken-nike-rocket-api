@@ -780,7 +780,7 @@ def test_wave1_shared_files_are_byte_identical_to_ddb1e38(rel, sha):
 
 # re-pinned 2026-12-23 (account/billing port): key no longer read by /dashboard or put in any address, waive via
 # BillingServiceV2, / lists no endpoints, /test-email needs the admin password; earlier: escaped admin error page
-MAIN_SHA_DDB1E38 = '5bc4bc9dc0c9f0b85bd65c9d337a73479d16e52cbb0ed1638225600275dd6b00'
+MAIN_SHA_DDB1E38 = 'd52936973b4c54d9faf459e9decfea78e683ce1d5c826510067f12ebb37cf1b1'
 MIG_START, MIG_END = '# T1-CLOSE MIGRATIONS:START', '# T1-CLOSE MIGRATIONS:END'
 
 

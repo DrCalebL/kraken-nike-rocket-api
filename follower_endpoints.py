@@ -135,7 +135,7 @@ def _log_key_check_unavailable(service_key: str, user_id: int):
         from admin_dashboard import log_error
         log_error(service_key, 'KEY_CHECK_UNAVAILABLE',
                   'Kraken gave no usable answer about what this key may do. Setup went on without that check.',
-                  {'user_id': user_id})
+                  {'user_id': user_id, 'severity': 'info'})
     except Exception as e:
         logger.warning(f"   ⚠️ KEY_CHECK_UNAVAILABLE error_logs row not written: {type(e).__name__}")
 
